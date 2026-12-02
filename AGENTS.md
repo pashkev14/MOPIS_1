@@ -35,7 +35,8 @@
 | Компонент | Статус | Где |
 |---|---|---|
 | Движок, конфигурация, CLI, журнал | реализовано | `src/main/java/ru/etu/mopis/{config,type,fsm,expr,command,audit,user,error}` |
-| Существующие тесты | реализовано | `src/test/java/ru/etu/mopis` |
+| Существующие тесты | реализовано (48 тестов, 6 классов) | `src/test/java/ru/etu/mopis` |
+| Документы этапа 0 | **принято 2026-12-02** | `docs/spec.md`, `docs/ui-spec.md`, `docs/development-plan.md`, `docs/testing.md` |
 | Авторизация и сессия | **план** | `ru.etu.mopis.auth` |
 | Сервисы объектов и предпросмотра действий | **план** | `ru.etu.mopis.service` |
 | Основное Swing-приложение | **план** | `ru.etu.mopis.ui` |
@@ -43,6 +44,7 @@
 | Тесты итерации 2 | **план** | `src/test/java/ru/etu/mopis/{auth,service,ui,configeditor}` |
 
 > Статусы в таблице обновляет `architect` после приёмки этапа. Не выдавайте план за реализацию.
+> Фактический baseline (48 тестов) и расхождения с планом зафиксированы в `docs/testing.md` §3.0.
 
 ### 1.4. Источники истины и приоритет
 
@@ -141,6 +143,9 @@ ui (Swing)                    configeditor (Swing)           ← только п
 - `JsonLinesLog` перезаписывает файл при старте и пишет по строке с `flush()`.
 - Для UI используется композиция журналов (`TeeAuditLog`: файл + память), чтобы панель
   «Журнал» видела записи без повторного чтения файла. Обработчик команд не меняется.
+- `AuditLog` получает `default void close() {}`; `JsonLinesLog` закрывается, `MemoryLog`
+  ничего не делает. `AppContext.close()` закрывает журнал ровно один раз.
+- `AuditRow` (время, форматирование) — только UI-обёртка; формат JSONL не меняется.
 - Ожидаемые отказы (`rejected`) показываются в статус-баре/баннере, а не модальным окном.
   `error` и неожиданные исключения — заметный диалог + запись в `stderr`.
 - Не логировать пароли, хеши, соль и содержимое защищённых полей.
@@ -160,10 +165,15 @@ ui (Swing)                    configeditor (Swing)           ← только п
 
 - Пароли хранятся **только** как PBKDF2-хеш с солью (PHC-строка), не в открытом виде.
 - Сравнение — постоянное по времени (`MessageDigest.isEqual`); массивы символов обнуляются.
+- `Authenticator` возвращает `AuthResult` со статусом `OK / INVALID / NO_PASSWORD / UNKNOWN`;
+  неизвестный пользователь выполняет фиктивный `verify`, чтобы не раскрывать его отсутствие.
 - `Session` хранит текущего `User`; выход очищает сессию. Команды без сессии из UI невозможны.
 - Роли — единственный механизм авторизации операций; проверка в движке обязательна.
+- Предпросмотр (`previewStart`/`previewActions`) — **единственный** источник доступности;
+  `AuthorizationService` только делегирует, второй копии логики быть не должно.
 - UI скрывает/блокирует недоступные действия, но это лишь удобство: ложный показ не должен
   приводить к выполнению (движок откажет), ложное скрытие — дефект UX и покрывается тестом.
+- UI хеширует пароль **сразу при вводе**; `ConfigurationDraft` хранит только `PasswordHash`.
 - Конфигурация и журнал пишутся только внутри выбранного каталога проекта; path traversal
   (`..`, абсолютные пути вне корня) запрещён. Никаких секретов в репозитории.
 
@@ -174,19 +184,24 @@ ui (Swing)                    configeditor (Swing)           ← только п
   **не** заменяется `default`. Лишние ключи в UI-редакторе отклоняются с понятной ошибкой.
 - Границы `min`/`max` не блокируют сохранение; UI показывает предупреждение, проверка — в предикатах.
 - Изменение параметров запущенного объекта разрешено и влияет на следующие переходы.
-- Сохранение объектов в `objects.yaml` — атомарно (временный файл + `ATOMIC_MOVE`), с
-  предварительной валидацией через `ConfigurationLoader`.
+- `ObjectRepository` мутирует **тот же** экземпляр (`replace`), `Obj` остаётся неизменяемым;
+  движок видит изменения без пересоздания репозитория. `ObjectService` — единственная точка
+  записи и уведомляет `ObjectChangeListener`.
+- Сохранение объектов в `objects.yaml` — через staging-каталог с копиями всех 4 YAML,
+  валидацией `ConfigurationLoader` и атомарной заменой; при ошибке исходные файлы не портятся.
 
 ### 3.9. Редактор конфигурации
 
 - Редактор работает с **черновиком** (`ConfigurationDraft`), а не с runtime-моделью.
 - Сохранение: черновик → YAML во временный каталог → `ConfigurationLoader` как финальная
-  проверка → атомарная замена файлов. Ошибки показываются с путём до поля.
+  проверка → backup + последовательная атомарная замена 4 файлов; при сбое — откат.
+  Ошибки показываются с путём до поля.
 - Запись YAML обязана сохранять строки, похожие на YAML 1.1 booleans (`"yes"`, `"no"`, `"on"`,
   `"off"`), числа-строки, пустые строки и `null`. Обязателен round-trip-тест
   «черновик → YAML → загрузчик → runtime-модель».
-- Редактор не должен терять неизвестные поля без предупреждения; политика — сохранять их
-  в `extra` либо явно отклонять с сообщением.
+- `extra` есть у каждого узла черновика; неизвестные поля сохраняются, потеря без
+  предупреждения запрещена. Для строковых полей YAML 1.1 booleans — ошибка, не молчаливое
+  преобразование.
 - Валидация: уникальность id, ссылки, циклы `parent`, совпадение типов при переопределении,
   ровно одно начальное состояние, не более одного шаблона на класс, ссылки ДНФ, роли,
   отсутствие `aggregate` и путей с точкой, `min <= max`, тип `default`.
@@ -208,10 +223,10 @@ ui (Swing)                    configeditor (Swing)           ← только п
 ```text
 src/main/java/ru/etu/mopis/
 ├── Main.java                     # CLI (сохранить)
-├── config/                       # загрузка, компиляция ДНФ, модель (расширить writer/validator)
+├── config/                       # загрузка, компиляция ДНФ, модель, YamlScalars, writer/validator
 ├── type/ fsm/ expr/ command/ audit/ user/ error/   # ядро (аддитивные расширения)
-├── auth/                         # PasswordHasher, Authenticator, Session, SessionService
-├── service/                      # ObjectService, ActionPreviewService, ObjectPersistence, ObjectStore
+├── auth/                         # PasswordHasher, PasswordHash, Authenticator, AuthResult/AuthStatus, Session, SessionService, PasswordHashCli (dev)
+├── service/                      # ObjectService, ObjectPersistence (+ ObjectChangeListener)
 ├── ui/                           # основное Swing-приложение
 │   ├── Launcher.java
 │   ├── AppContext.java
@@ -219,14 +234,14 @@ src/main/java/ru/etu/mopis/
 │   ├── main/                     # MainFrame, MainPresenter, MenuBar
 │   ├── objects/                  # ObjectTableModel, ObjectEditorDialog, ObjectPresenter
 │   ├── process/                  # ProcessPanel, ProcessPresenter, ActionTableModel
-│   ├── audit/                    # AuditPanel, AuditTableModel
+│   ├── audit/                    # AuditPanel, AuditTableModel, AuditRow, TeeAuditLog
 │   ├── graph/                    # StateGraphModel, StateGraphPanel (Java2D)
 │   └── common/                   # ErrorDialog, BusyOverlay, UiText, Formatters
 └── configeditor/                 # редактор конфигурации
     ├── ConfigEditorLauncher.java
     ├── ConfigEditorController.java
-    ├── draft/                    # ConfigurationDraft и редактируемые узлы
-    ├── yaml/                     # DraftYamlReader, DraftYamlWriter, YamlScalars
+    ├── draft/                    # ConfigurationDraft и редактируемые узлы (включая extra)
+    ├── yaml/                     # DraftYamlReader, DraftYamlWriter (YamlScalars — в config)
     ├── validate/                 # DraftValidator, ValidationIssue
     ├── classes/ objects/ users/ process/   # presenters + views по вкладкам
     └── common/                   # диалоги, таблицы, редакторы значений

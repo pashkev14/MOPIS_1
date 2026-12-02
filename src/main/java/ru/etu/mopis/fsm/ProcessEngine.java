@@ -124,6 +124,100 @@ public final class ProcessEngine {
         return instance;
     }
 
+    /**
+     * Предпросмотр доступных действий из текущего состояния.
+     *
+     * <p>Использует те же {@link StateMachine#transitionsFrom} и
+     * {@link Transition#isApplicable}, что {@link #act}, но не меняет
+     * {@link ProcessInstance}, не пишет в журнал и не выбрасывает исключений на ожидаемых
+     * отказах. Действия без переходов из текущего состояния в список не попадают.</p>
+     */
+    public List<ActionPreview> previewActions(User user, String objectId) {
+        ProcessInstance instance = running.get(objectId);
+        if (instance == null) {
+            return List.of();
+        }
+        StateMachine machine = templates.forClass(instance.classId()).orElse(null);
+        if (machine == null) {
+            return List.of();
+        }
+        State current = machine.state(instance.stateId());
+        if (current.isFinal()) {
+            return List.of();
+        }
+        Obj obj = objects.find(objectId).orElse(null);
+        if (obj == null) {
+            return List.of();
+        }
+
+        boolean knownUser = user != null && users.find(user.id()).isPresent();
+        List<ActionPreview> previews = new ArrayList<>();
+        for (ActionDef action : machine.actions().values()) {
+            List<Transition> candidates = machine.transitionsFrom(current.id(), action.id());
+            if (candidates.isEmpty()) {
+                continue;
+            }
+            if (!knownUser) {
+                previews.add(new ActionPreview(action.id(), action.title(), true, false, false, false, null,
+                        "пользователь не найден: " + (user == null ? "null" : user.id())));
+                continue;
+            }
+            if (!current.allows(user)) {
+                previews.add(new ActionPreview(action.id(), action.title(), true, false, false, false, null,
+                        "требуется роль " + join(current.roles()) + " в состоянии " + current.id()));
+                continue;
+            }
+
+            List<Transition> matched = new ArrayList<>();
+            for (Transition candidate : candidates) {
+                if (candidate.isApplicable(obj, evalContext)) {
+                    matched.add(candidate);
+                }
+            }
+            if (matched.isEmpty()) {
+                previews.add(new ActionPreview(action.id(), action.title(), true, true, false, false, null,
+                        "условие перехода не выполнено"));
+            } else if (matched.size() > 1) {
+                previews.add(new ActionPreview(action.id(), action.title(), true, true, true, true, null,
+                        "неоднозначный переход: из состояния " + current.id() + " по действию "
+                                + action.id() + " подходит " + matched.size() + " перехода"));
+            } else {
+                previews.add(new ActionPreview(action.id(), action.title(), true, true, true, false,
+                        matched.getFirst().targetId(), null));
+            }
+        }
+        return List.copyOf(previews);
+    }
+
+    /**
+     * Предпросмотр запуска процесса: те же проверки и тот же порядок, что {@link #start},
+     * но без создания экземпляра.
+     */
+    public StartAvailability previewStart(User user, String objectId) {
+        if (user == null || users.find(user.id()).isEmpty()) {
+            return StartAvailability.deny("пользователь не найден: "
+                    + (user == null ? "null" : user.id()));
+        }
+        Optional<Obj> found = objects.find(objectId);
+        if (found.isEmpty()) {
+            return StartAvailability.deny("объект не найден: " + objectId);
+        }
+        Obj obj = found.get();
+        Optional<StateMachine> machine = templates.forClass(obj.classId());
+        if (machine.isEmpty()) {
+            return StartAvailability.deny("нет шаблона процесса для класса " + obj.classId());
+        }
+        StateMachine stateMachine = machine.get();
+        if (!stateMachine.canCreate(user)) {
+            return StartAvailability.deny("требуется роль " + join(stateMachine.createRoles())
+                    + " для запуска процесса " + stateMachine.processId());
+        }
+        if (running.containsKey(obj.id())) {
+            return StartAvailability.deny("процесс уже запущен");
+        }
+        return StartAvailability.permit();
+    }
+
     public Optional<ProcessInstance> instanceOf(String objectId) {
         return Optional.ofNullable(running.get(objectId));
     }

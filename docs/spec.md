@@ -239,7 +239,9 @@ classDiagram
 | `omts` | Отдел материально-технического снабжения | `kuznetsov` (Кузнецов Д. С.) |
 | `chief_designer` | Главный конструктор | `sidorov` (Сидоров С. С.) — роли `[chief_designer, omts]` |
 
-Для разрешения операции достаточно **одной** подходящей роли (у `sidorov` их две). Аутентификация не требуется: пользователь указывается в команде.
+Для разрешения операции достаточно **одной** подходящей роли (у `sidorov` их две).
+В CLI аутентификация не требуется: пользователь указывается в команде (совместимость §11.5).
+В GUI пользователь берётся из `Session`; команды без сессии невозможны.
 
 ---
 
@@ -368,6 +370,9 @@ users:
   - id: ivanov
     name: Иванов И. И.
     roles: [developer]
+    # password_hash необязателен. В текущем config/users.yaml хешей нет:
+    # GUI-вход появится после задачи 1.1.6 (PasswordHashCli) или 3.2.4 (редактор).
+    # password_hash: "pbkdf2-sha256$120000$<base64-salt>$<base64-hash>"
   - id: petrov
     name: Петров П. П.
     roles: [kb]
@@ -630,6 +635,7 @@ commands:
 | `roles[].id` / `.title` | string | да | уникальные id |
 | `users[].id` / `.name` | string | да | уникальные id |
 | `users[].roles` | list[string] | да | непустой список существующих ролей |
+| `users[].password_hash` | string | нет | PHC `pbkdf2-sha256$<iterations>$<salt-b64>$<hash-b64>`; отсутствие → GUI-вход запрещён, CLI работает |
 
 **`process.yaml`**
 
@@ -655,6 +661,13 @@ commands:
 | `transitions[].condition` | list[list[string]] | нет | ДНФ; элемент — `id` предиката или `not <id>` |
 
 **Ошибки загрузки** (`ConfigurationException`, fail-fast): отсутствует/дублируется `id`; неизвестная ссылка (`parent`, `class`, `roles`, `from/action/to`, предикат в условии); нет ровно одного начального состояния; у параметрического предиката одновременно `parameter` и `class_id` (или ни одного); тип переопределённого параметра не совпадает; два шаблона на один класс; присутствует `aggregate` или путь с точкой.
+
+> **Фактическое поведение базового загрузчика (важно для этапа 3).**
+> `ConfigurationLoader` **не проверяет**, что `predicates[].parameter` объявлен у класса шаблона:
+> `ParamPredicate` при вычислении возвращает `false`, если параметра нет у класса объекта.
+> Это не ошибка загрузки, но `DraftValidator` обязан проверять такое поле по действующим
+> параметрам класса шаблона (ошибка, §15.3). Аналогично загрузчик не проверяет `min <= max`
+> и приводимость `default`; это делает редактор.
 
 ---
 
@@ -928,7 +941,7 @@ classDiagram
         +start(user, objectId) ProcessInstance
         +act(user, objectId, actionId) ProcessInstance
         +instanceOf(objectId) optional ProcessInstance
-        +stateOf(objectId) optional String
+        +stateOf(objectId) String
     }
 
     class Expression {
@@ -1045,6 +1058,7 @@ classDiagram
         +stateBefore : optional String
         +stateAfter : optional String
         +reason : optional String
+        +message : optional String
     }
 
     class ProcessService {
@@ -1304,6 +1318,31 @@ mvn test
 
 ## 11. Итерация 2: целевая архитектура
 
+### 11.0. Статус ревизии этапа 0 (2026-12-02)
+
+Этап 0 принят; таблица фиксирует **фактическое** состояние кода, чтобы план не принимался
+за реализацию (правило `AGENTS.md` §1.3).
+
+| Компонент | Фактический статус | Чем подтверждено |
+|---|---|---|
+| Ядро `config/type/fsm/expr/command/audit/user/error` | **реализовано** | `mvn clean test` — 6 тестовых классов, 48 тестов, 0 падений |
+| CLI `ru.etu.mopis.Main` | **реализовано** | `mvn exec:java` — 38 команд, 29 `accepted`, 9 `rejected`, 38 строк `logs/audit.jsonl` |
+| `auth`, `service`, `ui` | **реализованы** (этапы 1–2) | `src/main/java/ru/etu/mopis/{auth,service,ui}`, presenter- и smoke-тесты |
+| `configeditor` | **реализован** (этап 3) | `src/main/java/ru/etu/mopis/configeditor`, `DraftRoundTripTest`, `AtomicSaveTest`, `ConfigEditorToAppTest` |
+| Тесты T1–T10 | **реализованы** | `AmbiguousTransitionTest`, `AuditLogTest`, `DnfConditionTest`, `InheritanceAndValuesTest`, `MainRouteTest`, `RoleRejectionTest` |
+| `src/test/resources/configs/` | **отсутствует** | временные конфигурации создаются через `@TempDir` и `TestHarness.copyStandardConfig` |
+| `config/users.yaml` | **без `password_hash`** | GUI-вход невозможен до появления хешей (задачи 1.1.6 и 3.2.4) |
+
+**Расхождения «документ ↔ код», устранённые ревизией:**
+
+1. `ProcessEngine.stateOf` возвращает `String` (nullable), а не `Optional<String>`; диаграмма §6.1 исправлена.
+2. `ObjectRepository` сейчас **неизменяемый** (`unmodifiableMap`); управляемые мутации — работа этапа 1, а не текущая реализация.
+3. `ProcessInstance` **не хранит `User`**; удаление пользователя не меняет состояние процессов, но делает его будущие команды невозможными.
+4. `ConfigurationLoader` не проверяет существование `predicates[].parameter` у класса шаблона: при вычислении такой предикат просто ложен. Проверка обязательна в `DraftValidator`, а не в текущем загрузчике.
+5. `AuditLog` — функциональный интерфейс без `close()`, хотя `JsonLinesLog` уже реализует `AutoCloseable`; для корректного закрытия нужен аддитивный `default void close()`.
+6. `ObjectPersistence` не может валидировать один `objects.yaml` через `ConfigurationLoader` — загрузчику нужны все 4 файла; во временный каталог копируются остальные три (см. §13.3).
+7. `ObjectStore`, `ActionPreviewService`, `ConfigurationWriter` не существуют и не должны появляться как дубли: предпросмотр — один источник в `ProcessEngine`, общий `YamlScalars` — в `config`, `AuditRow` — в `ui.audit` (решения §11.7).
+
 ### 11.1. Два приложения и их границы
 
 | Приложение | Точка входа | Назначение | Зависит от |
@@ -1372,11 +1411,12 @@ flowchart TB
 
 | Пакет | Классы (план) | Ответственность |
 |---|---|---|
-| `ru.etu.mopis.auth` | `PasswordHash`, `PasswordHasher`, `Authenticator`, `Session`, `SessionService`, `AuthorizationService`, `AuthException` | хеширование, вход, сессия, проверки для UI |
-| `ru.etu.mopis.service` | `ObjectService`, `ObjectStore`, `ObjectPersistence`, `ObjectValidationException`, `ActionPreviewService` | CRUD объектов, сохранение, предпросмотр |
-| `ru.etu.mopis.audit` | `TeeAuditLog`, `AuditRow` (дополнение) | журнал для UI (файл + память) |
-| `ru.etu.mopis.fsm` | `ActionPreview` (дополнение), `ProcessEngine.previewActions` | предпросмотр без мутаций |
-| `ru.etu.mopis.ui` | `Launcher`, `AppContext`, `main.*`, `login.*`, `objects.*`, `process.*`, `audit.*`, `graph.*`, `common.*` | основное Swing-приложение |
+| `ru.etu.mopis.auth` | `PasswordHash`, `PasswordHasher`, `Authenticator`, `AuthResult`, `AuthStatus`, `Session`, `SessionService`, `AuthorizationService`, `AuthException` | хеширование, вход, сессия, проверки для UI |
+| `ru.etu.mopis.service` | `ObjectService`, `ObjectPersistence`, `ObjectValidationException`, `ObjectChangeListener` | CRUD объектов, сохранение, события изменения; предпросмотр — в `fsm` |
+| `ru.etu.mopis.audit` | `TeeAuditLog` (дополнение), `AuditLog.close()` (аддитивно) | журнал для UI (файл + память), закрытие ресурсов |
+| `ru.etu.mopis.config` | `YamlScalars` (общий помощник записи скаляров) | единое цитирование YAML для persistence и редактора |
+| `ru.etu.mopis.fsm` | `ActionPreview`, `StartAvailability` (дополнение), `ProcessEngine.previewActions`, `ProcessEngine.previewStart` | предпросмотр без мутаций; единственный источник истины для UI |
+| `ru.etu.mopis.ui` | `Launcher`, `AppContext`, `main.*`, `login.*`, `objects.*`, `process.*`, `audit.*` (`AuditRow`), `graph.*`, `common.*` (`ConditionFormatter`) | основное Swing-приложение |
 | `ru.etu.mopis.configeditor` | `ConfigEditorLauncher`, `ConfigEditorController`, `draft.*`, `yaml.*`, `validate.*`, `classes.*`, `objects.*`, `users.*`, `process.*`, `common.*` | редактор конфигурации |
 
 ### 11.4. Поток команды в UI
@@ -1413,8 +1453,10 @@ ProcessPresenter обновляет состояние, действия, жур
 - `ObjectRepository` расширяется аддитивно (`add/replace/remove`), существующие вызовы
   `require/find/all` сохраняются.
 - `ProcessEngine.act/start` сохраняют порядок диагностики §5.4.
-- `User`/`UserDirectory` сохраняют `roles`, `hasAnyRole`; пароль — отдельное поле.
-- `AuditLog` остаётся функциональным интерфейсом; `TeeAuditLog` — декоратор.
+- `User`/`UserDirectory` сохраняют `roles`, `hasAnyRole`; пароль — отдельное необязательное
+  поле `PasswordHash` (не строка), `toString` его не раскрывает.
+- `AuditLog` остаётся функциональным интерфейсом; добавляется `default void close() {}`,
+  `TeeAuditLog` — декоратор, делегирующий `write`/`close`.
 
 ### 11.6. Что запрещено
 
@@ -1424,6 +1466,123 @@ ProcessPresenter обновляет состояние, действия, жур
 - Хардкодить идентификаторы варианта 1 в Java.
 - Писать YAML вручную конкатенацией строк без экранирования.
 - Хранить пароль/хеш в журнале, `toString`, исключениях, UI-моделях.
+
+### 11.7. Решения ревизии 0 (ADR, 2026-12-02)
+
+Формат: контекст → решение → альтернативы → последствия.
+
+1. **Единственный источник предпросмотра.**
+   *Контекст:* §12.4 (`AuthorizationService.availability`) и §14.2 (`ProcessEngine.previewActions`)
+   описывали одну и ту же проверку в двух местах.
+   *Решение:* `ProcessEngine` владеет `previewActions`/`previewStart`; `AuthorizationService`
+   только делегирует им и не содержит второй копии условий/ролей.
+   *Альтернатива:* два независимых сервиса — отклонена (риск расхождения).
+   *Последствия:* `ActionAvailability` не вводится; UI использует `ActionPreview` и
+   `StartAvailability`; тест `ActionPreviewMatchesActTest` обязателен.
+
+2. **`ObjectRepository` мутирует тот же экземпляр.**
+   *Контекст:* `ProcessEngine` хранит ссылку на репозиторий; замена экземпляра сделала бы
+   движок слепым к изменениям.
+   *Решение:* `add/replace/remove` меняют внутреннюю карту существующего `ObjectRepository`;
+   `all()` возвращает снимок. `Obj` остаётся неизменяемым: `update` создаёт новый `Obj` и
+   вызывает `replace`.
+   *Альтернатива:* новый репозиторий + пересоздание движка — отклонена (теряются процессы).
+   *Последствия:* мутации только через `ObjectService`; тест `ObjectRepositoryMutationTest`.
+
+3. **Без `ObjectStore`.**
+   *Контекст:* план содержал `ObjectStore` и `ObjectStoreListener`, но не описывал их API;
+   `ObjectService` уже является фасадом CRUD.
+   *Решение:* слушатели (`ObjectChangeListener`: created/updated/deleted) живут в
+   `ObjectService`; отдельный `ObjectStore` не создаётся.
+   *Альтернатива:* observable-обёртка репозитория — отклонена (лишний слой).
+   *Последствия:* тест `ObjectServiceListenerTest`; правки `docs/development-plan.md` §1.2.
+
+4. **Общий `YamlScalars` в `config`.**
+   *Контекст:* `ObjectPersistence` и `DraftYamlWriter` должны одинаково цитировать `yes/no`,
+   числа-строки, пустые строки и `null`; `config/ConfigurationWriter` в плане не существовал.
+   *Решение:* `ru.etu.mopis.config.YamlScalars` — чистая утилита без Swing и без draft-модели;
+   её используют оба writer'а.
+   *Альтернатива:* дублирование правил — отклонена.
+   *Последствия:* `configeditor.yaml` зависит от `config`; тест `YamlScalarsTest`.
+
+5. **`AuditRow` — представление, а не ядро.**
+   *Контекст:* в §11.3 `AuditRow` попадал в `audit`, хотя это view-model журнала.
+   *Решение:* `ui.audit.AuditRow`; `audit` остаётся свободным от форматирования для UI.
+   *Последствия:* `AuditTableModel`/`AuditPresenter` работают с `AuditRow`; `AuditEntry` не меняется.
+
+6. **Закрытие журнала.**
+   *Решение:* в `AuditLog` добавляется `default void close() {}`; `JsonLinesLog` закрывает
+   writer, `TeeAuditLog` закрывает делегаты. `AppContext implements AutoCloseable`.
+   *Последствия:* функциональный интерфейс сохраняется; `MemoryLog.close()` — no-op.
+
+7. **Результат входа различает «нет пароля» и «неверный пароль».**
+   *Контекст:* `Optional<User>` не позволял UI показать требуемое ui-spec сообщение.
+   *Решение:* `Authenticator.authenticate` возвращает `AuthResult(AuthStatus, User)` со
+   статусами `OK`, `INVALID`, `NO_PASSWORD`, `UNKNOWN`; UI показывает `UNKNOWN` как `INVALID`.
+   Для неизвестного пользователя выполняется фиктивный `verify`, чтобы не раскрывать
+   существование по времени.
+   *Последствия:* `AuthenticatorTest` проверяет все статусы; `SecretLeakTest` — отсутствие утечек.
+
+8. **Список пользователей не является секретом.**
+   *Контекст:* ui-spec §3.2 требует `JComboBox` пользователей, а §12.5 запрещал раскрывать
+   существование пользователя.
+   *Решение:* в учебном приложении список пользователей виден; парольная ошибка остаётся
+   общей, verify — constant-time и с фиктивным хешем для неизвестного id.
+   *Последствия:* §12.5 и `docs/testing.md` §8 уточнены.
+
+9. **Пароль хешируется при вводе, а не при сохранении.**
+   *Контекст:* хранение открытого пароля в черновике до save противоречит §12.5.
+   *Решение:* диалог пароля вызывает `PasswordHasher.hash` сразу (в фоне), хранит только
+   `PasswordHash`, `char[]` обнуляет; `DraftYamlWriter` пишет готовый PHC-хеш.
+   *Последствия:* политика длины проверяется до хеширования; `DraftValidator` проверяет формат
+   хеша; `SecretLeakTest` проверяет черновик.
+
+10. **Демо-пароль для этапа 2.**
+    *Контекст:* редактор появляется только на этапе 3, а GUI-вход нужен уже на этапе 2;
+    `config/users.yaml` не содержит хешей, открытый пароль в репозитории запрещён.
+    *Решение:* этап 1 добавляет dev-утилиту `PasswordHashCli` (чтение пароля без эха, вывод PHC);
+    разработчик один раз генерирует хеш и вставляет его в `config/users.yaml`. Для автотестов
+    используется тестовая фикстура с известным паролем. Этап 3 даёт штатный диалог задания пароля.
+    *Альтернатива:* коммитить открытый демо-пароль — отклонена (`AGENTS.md` §8).
+    *Последствия:* ручной сценарий §8 начинается с шага генерации хеша.
+
+11. **Перезагрузка конфигурации создаёт новый контекст.**
+    *Контекст:* `ProcessInstance` ссылается на `processId/classId`; при смене модели старые
+    экземпляры могут стать несовместимыми.
+    *Решение:* «Открыть конфигурацию» = новый `AppContext` + новый `MainFrame`; если есть
+    запущенные процессы, пользователь подтверждает их потерю. Журнал новой сессии — новый файл.
+    *Последствия:* `ConfigReloadTest`; UI не пытается «починить» процессы.
+
+12. **Время в журнале — только UI.**
+    *Контекст:* формат `AuditEntry`/JSONL фиксирован и не содержит времени.
+    *Решение:* `AuditRow` получает `receivedAt` от `Clock` в `AuditPresenter` при первом
+    отображении записи; в файл время не пишется.
+    *Последствия:* `AuditRowTest` с фиксированными часами; JSONL не меняется.
+
+13. **`extra` на всех узлах черновика.**
+    *Контекст:* §15.1 описывал `extra` только у параметра и предиката, хотя неизвестные поля
+    могут быть у класса, объекта, пользователя, состояния, действия, перехода, шаблона и корня.
+    *Решение:* `Map<String,Object> extra` есть у каждого draft-узла и у `ConfigurationDraft`.
+    *Последствия:* writer сохраняет их, validator выдаёт предупреждение; `ExtraFieldsRoundTripTest`.
+
+14. **YAML 1.1-булевы значения в строковых полях — ошибка редактора.**
+    *Контекст:* `yes/no/on/off` без кавычек Jackson читает как `Boolean`, и runtime-значение
+    станет `"true"/"false"`, а не `"yes"/"no"`.
+    *Решение:* `DraftValidator` считает `Boolean` в строковом параметре/значении ошибкой с
+    подсказкой «заключите в кавычки»; writer всегда цитирует такие строки.
+    *Последствия:* `YamlBooleanValidationTest`; `YamlScalars` покрывает векторы.
+
+15. **Кнопки «Открыть редактор» в основном приложении нет.**
+    *Контекст:* §11.2 запрещает `ui` импортировать `configeditor`, а ui-spec §7 предлагал кнопку.
+    *Решение:* диалог ошибки показывает путь к файлу и текст «Откройте редактор конфигурации»
+    без прямого запуска.
+    *Последствия:* слои не нарушаются; E13 проверяет интеграцию через файловую систему, не через импорт.
+
+16. **Атомарность 4 файлов — через staging + backup + rollback.**
+    *Контекст:* один `ATOMIC_MOVE` не покрывает четыре файла.
+    *Решение:* запись в `target/config-staging-<uuid>/`; проверка загрузчиком; backup старых
+    файлов; последовательный `ATOMIC_MOVE`; при ошибке — восстановление всех файлов из backup.
+    *Последствия:* `AtomicSaveTest`/`SaveRollbackTest`; частичная конфигурация не остаётся.
 
 ---
 
@@ -1447,33 +1606,45 @@ users:
 |---|---|---|
 | `users[].password_hash` | нет | PHC-строка; отсутствие → GUI-вход запрещён, CLI работает |
 | формат | — | `pbkdf2-sha256$<iterations>$<salt-b64>$<hash-b64>` |
-| `iterations` | — | целое ≥ 1000; по умолчанию 120000 |
-| `salt` | — | 16 случайных байт, Base64 без padding |
-| `hash` | — | 32 байта PBKDF2WithHmacSHA256, Base64 без padding |
+| `iterations` | — | целое `1000 ≤ n ≤ 1_000_000`; по умолчанию 120000; больше предела → `ConfigurationException` (защита от CPU-DoS) |
+| `salt` | — | ровно 16 случайных байт, Base64 без padding |
+| `hash` | — | ровно 32 байта PBKDF2WithHmacSHA256, Base64 без padding |
 
 Правила загрузки:
 
 - хеш не логируется и не включается в `User.toString`;
-- неверный формат → `ConfigurationException` с id пользователя (fail-fast);
+- неверный формат → `ConfigurationException` с id пользователя (fail-fast); проверка через
+  `PasswordHash.parse` (алгоритм, итерации, длины);
 - дубли пользователей/ролей запрещены (как раньше);
-- роли пользователя проверяются по справочнику.
+- роли пользователя проверяются по справочнику;
+- отсутствие `password_hash` допустимо; `User.passwordHash()` возвращает `Optional<PasswordHash>`.
 
 ### 12.2. Хеширование
 
 ```java
 // ru.etu.mopis.auth
+public record PasswordHash(String algorithm, int iterations, byte[] salt, byte[] hash) {
+    public String toPhc();
+    public static PasswordHash parse(String phc); // неверный формат → AuthException
+}
+
 public final class PasswordHasher {
-    public PasswordHash hash(char[] password);          // случайная соль
+    public static final int DEFAULT_ITERATIONS = 120_000;
+    public PasswordHasher();                              // SecureRandom
+    public PasswordHasher(int iterations);                // для тестов
+    public PasswordHash hash(char[] password);            // случайная соль
     public PasswordHash hash(char[] password, byte[] salt, int iterations);
     public boolean verify(char[] password, PasswordHash stored); // constant-time
 }
 ```
 
 - `SecureRandom` для соли; `SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")`.
-- `MessageDigest.isEqual` для сравнения байтов.
-- `char[]` обнуляется в `finally`; `String` пароля не создаётся.
+- `MessageDigest.isEqual` для сравнения байтов; при неверном пароле/формате — `false`, без исключения.
+- `char[]` обнуляется вызывающим кодом в `finally`; `String` пароля не создаётся.
 - Итерации по умолчанию — 120000; в тестах — 1000 (инъекция параметра).
-- `PasswordHash` — неизменяемый record; `toString` не раскрывает хеш (маскирует).
+- `PasswordHash` — неизменяемый record; `toString` маскирует хеш и соль; `equals` не используется для проверки пароля.
+- `PasswordHash.parse` проверяет алгоритм, границы итераций и длины соли/хеша; неизвестный алгоритм → `AuthException`.
+- `PasswordHasher` не навязывает политику длины пароля: её проверяет редактор до хеширования (§15.3).
 
 ### 12.3. Вход и сессия
 
@@ -1490,60 +1661,107 @@ sequenceDiagram
     P->>A: authenticate(userId, password)
     A->>H: verify(password, stored)
     H-->>A: true/false
-    A-->>P: Optional<User>
-    alt успех
+    A-->>P: AuthResult(status, user)
+    alt status = OK
         P->>S: open(user)
         S-->>P: Session
         P-->>L: success(session)
-    else отказ
+    else NO_PASSWORD
+        P-->>L: error("Для пользователя не задан пароль…")
+    else INVALID / UNKNOWN
         P-->>L: error("Неверный пользователь или пароль")
     end
 ```
 
+```java
+public enum AuthStatus { OK, INVALID, NO_PASSWORD, UNKNOWN }
+
+public record AuthResult(AuthStatus status, User user) {
+    public boolean ok();
+    public static AuthResult ok(User user);
+    public static AuthResult failure(AuthStatus status);
+}
+
+public final class Authenticator {
+    public AuthResult authenticate(String userId, char[] password);
+}
+
+public record Session(User user, Instant startedAt, String sessionId) {}
+
+public final class SessionService {
+    public SessionService(Clock clock, Supplier<UUID> idGenerator);
+    public Session open(User user);
+    public Optional<Session> current();
+    public Session requireCurrent() throws AuthException; // "требуется вход"
+    public void logout();
+    public void addListener(SessionListener listener);
+    public void removeListener(SessionListener listener);
+}
+```
+
 - `Session` — record: `User user`, `Instant startedAt`, `String sessionId` (UUID).
-- `SessionService` хранит текущую сессию, уведомляет слушателей, `logout()` очищает.
-- Команды UI формируются только при наличии сессии; иначе `AuthException`.
+- `SessionService` хранит текущую сессию, уведомляет слушателей (`onSessionChanged`/`onLogout`),
+  `logout()` очищает. Слушатели вызываются на EDT; сервис не создаёт потоков.
+- Команды UI формируются только при наличии сессии; иначе `AuthException` до вызова движка.
 - Смена пользователя = `logout()` + новый `LoginDialog`; состояние процессов в памяти
-  сохраняется (это не перезапуск приложения).
+  сохраняется (это не перезапуск приложения). `MainFrame` переиспользуется, выбор/фильтры
+  сбрасываются.
 - Таймаут сессии в этой итерации не обязателен; если добавляется — настраиваемый и
   тестируемый, без обязательного фонового потока.
+- **Блокировка перебора:** после 5 неудачных попыток подряд `LoginPresenter` запускает
+  задержку 2 с через инъецируемый `Scheduler`/`Timer` (не `Thread.sleep` на EDT) и сбрасывает
+  счётчик; успешный вход и смена пользователя сбрасывают счётчик. Тест использует фейковый
+  планировщик.
+- `AuthResult.UNKNOWN` не показывается пользователю отдельно: UI отображает общий текст
+  «Неверный пользователь или пароль». Для неизвестного id `Authenticator` всё равно выполняет
+  фиктивный `verify` с заранее сгенерированным хешем, чтобы время ответа не зависело от
+  существования пользователя.
 
 ### 12.4. Авторизация операций
 
-`AuthorizationService` — **подсказки для UI**, не замена движку:
+`AuthorizationService` — **тонкий фасад для UI**, не замена движку и не второй источник истины:
 
 ```java
-boolean canStart(User user, String objectId);
-ActionAvailability availability(User user, String objectId, String actionId);
-List<ActionAvailability> availableActions(User user, String objectId);
+StartAvailability canStart(User user, String objectId);       // delegates ProcessEngine.previewStart
+List<ActionPreview> availableActions(User user, String objectId); // = ProcessEngine.previewActions
+ActionPreview availability(User user, String objectId, String actionId); // выбор из previewActions
 ```
 
-- `canStart`: пользователь существует, объект существует, шаблон есть для **точного** класса,
-  роль в `create_roles`, процесс не запущен.
-- `availability`: процесс запущен, состояние не final, действие известно, роль состояния,
-  есть кандидаты, условие/неоднозначность. Возвращает `allowed`, `reason`, `targetState`.
-- Окончательное решение — `ProcessEngine.act`; расхождение — дефект (тест
-  `ActionPreviewMatchesActTest`).
+- `ProcessEngine.previewStart` проверяет: пользователь существует, объект существует, шаблон
+  есть для **точного** класса, роль в `create_roles`, процесс не запущен. Возвращает
+  `StartAvailability(boolean allowed, String reason)`; при успехе `reason = null`.
+- `ProcessEngine.previewActions` — единственная реализация проверок роли/кандидатов/условий
+  (см. §14.2). `AuthorizationService` **не дублирует** `transitionsFrom`, `Expression.eval`
+  или `State.roles`.
+- Окончательное решение — `ProcessEngine.act`; расхождение `ActionPreview.executable()` и
+  результата `act` — дефект (тест `ActionPreviewMatchesActTest`).
 - UI не показывает действие, которого нет в шаблоне; недоступное по роли/условию показывает
-  disabled с причиной.
+  disabled с причиной из preview.
+- `AuthException("требуется вход")` бросается до вызова сервиса, если сессии нет; это
+  проверяет presenter, а не движок.
 
 ### 12.5. Инварианты безопасности
 
-1. Пароль не хранится и не передаётся в `CommandMessage`.
+1. Пароль не хранится и не передаётся в `CommandMessage`; в черновике редактора — только `PasswordHash`.
 2. Хеш/соль не попадают в журнал, исключения, `toString`, UI-таблицы.
-3. Сравнение — constant-time; ошибка входа не раскрывает существование пользователя.
-4. Пользователь команды — из сессии; поле «пользователь» в UI отсутствует/read-only.
+3. Сравнение — constant-time; для неизвестного пользователя выполняется фиктивный verify;
+   сообщение об ошибке входа общее. Список пользователей в `JComboBox` не считается секретом
+   (осознанное решение §11.7 п. 8); парольная проверка при этом не раскрывает, существует ли id.
+4. Пользователь команды в GUI — из сессии; поле «пользователь» в UI отсутствует/read-only.
+   В CLI пользователь по-прежнему задаётся в `CommandMessage` (совместимость).
 5. Без `password_hash` GUI-вход запрещён; CLI-демонстрация — без изменений.
 6. Роли проверяются движком; UI-скрытие — только UX.
-7. Файлы конфигурации пишутся только в выбранный каталог; `..` и абсолютные пути вне корня
-   отклоняются.
-8. В журнал не пишутся значения параметров, помеченные как секретные (в этой конфигурации
-   таких нет; правило на будущее).
+7. Файлы конфигурации и объектов пишутся только в выбранный каталог внутри корня проекта;
+   `..`, абсолютные пути вне корня и symlink-выход за корень отклоняются.
+8. В журнал не пишутся значения параметров, помеченные как секретные. В этой конфигурации
+   таких параметров нет; правило зарезервировано и не требует реализации в итерации 2.
 
 ### 12.6. Тесты
 
-`PasswordHasherTest`, `AuthenticatorTest`, `SessionServiceTest`, `AuthorizationServiceTest`,
-`SecretLeakTest`, `UserPasswordConfigTest`, `LoginPresenterTest`. Подробно — `docs/testing.md` §3.2.
+`PasswordHasherTest`, `PasswordHashTest`, `AuthenticatorTest`, `SessionServiceTest`,
+`AuthorizationServiceTest`, `StartAvailabilityTest`, `SecretLeakTest`, `UserPasswordConfigTest`,
+`LoginPresenterTest`, `PasswordHashCliTest` (или исключение утилиты, `docs/testing.md` §6).
+Подробно — `docs/testing.md` §3.2.
 
 ---
 
@@ -1557,27 +1775,40 @@ List<ActionAvailability> availableActions(User user, String objectId);
 public final class ObjectRepository {
     public Optional<Obj> find(String id);
     public Obj require(String id);
-    public List<Obj> all();                 // снимок
-    public void add(Obj obj);               // дубликат → исключение
-    public void replace(Obj obj);           // отсутствует → исключение
-    public void remove(String id);          // отсутствует → исключение
+    public boolean contains(String id);
+    public List<Obj> all();                 // неизменяемый снимок
+    public void add(Obj obj);               // дубликат → IllegalArgumentException
+    public void replace(Obj obj);           // отсутствует → IllegalArgumentException
+    public void remove(String id);          // отсутствует → IllegalArgumentException
 }
 ```
 
 - Мутации — только через `ObjectService`; UI не вызывает `add/replace/remove` напрямую.
-- Движок хранит ссылку на репозиторий, поэтому изменения видны без пересоздания `ProcessEngine`.
+- Мутируется **тот же экземпляр** репозитория, который получил `ProcessEngine`; замена
+  экземпляра запрещена, иначе движок перестанет видеть изменения.
+- `Obj` остаётся неизменяемым: `ObjectService.update` создаёт новый `Obj` с тем же `id`/`classId`
+  и вызывает `replace`. `ProcessInstance` ссылается на объект по id и не пересоздаётся.
 - Потокобезопасность: мутации и команды выполняются на EDT; если появится фон —
   синхронизация/копирование на запись. В тестах — один поток.
-- `ProcessInstance` ссылается на объект по id; замена объекта не пересоздаёт процесс.
+- `all()` возвращает снимок в порядке вставки; UI может сортировать его независимо.
 
 ### 13.2. `ObjectService`
 
 ```java
-Obj create(String classId, String id, Map<String, Object> values);
-Obj update(String id, Map<String, Object> values);
-void delete(String id);
-Obj duplicate(String id, String newId);
-List<Obj> all();
+public final class ObjectService {
+    public ObjectService(ClassRegistry classes,
+                         ObjectRepository repository,
+                         ProcessEngine engine,
+                         Clock clock);          // clock — для событий/аудита UI (если нужен)
+
+    public Obj create(String classId, String id, Map<String, Object> values);
+    public Obj update(String id, Map<String, Object> values); // classId не меняется
+    public void delete(String id);
+    public Obj duplicate(String id, String newId);
+    public List<Obj> all();
+    public void addListener(ObjectChangeListener listener);
+    public void removeListener(ObjectChangeListener listener);
+}
 ```
 
 Нормализация значений:
@@ -1591,7 +1822,16 @@ List<Obj> all();
 4. Лишние ключи → `ObjectValidationException` (в отличие от загрузчика, который их игнорирует;
    UI должен ловить опечатки).
 5. Границы `min/max` не проверяются; UI показывает предупреждение.
-6. `update` заменяет набор значений целиком (семантика «форма содержит все поля»).
+6. `update` заменяет набор значений целиком (семантика «форма содержит все поля»);
+   `classId` у существующего объекта изменить нельзя (в сигнатуре его нет).
+7. Ошибки — `ObjectValidationException` (RuntimeException) с понятным сообщением и, где
+   возможно, именем поля; UI показывает их без закрытия диалога.
+8. `duplicate` копирует `classId` и все действующие значения (включая `null`), требует новый
+   уникальный `id`; исходный объект не меняется.
+9. После успешной мутации `ObjectService` уведомляет `ObjectChangeListener`
+   (`onCreated(Obj)`, `onUpdated(Obj old, Obj updated)`, `onDeleted(String id)`).
+   Слушатели вызываются после изменения репозитория; исключение слушателя не откатывает
+   уже выполненную мутацию, но логируется в `stderr` (не глотать).
 
 Удаление:
 
@@ -1601,31 +1841,50 @@ List<Obj> all();
 
 ### 13.3. Сохранение `objects.yaml`
 
-`ObjectPersistence.save(Path configDir, ObjectRepository repository)`:
+`ObjectPersistence.save(Path configDir, ObjectRepository repository, Path projectRoot)`:
 
-1. Сериализовать **все** объекты (не только изменённые) в `objects.yaml` во временный каталог.
-2. `ConfigurationLoader.load(tempDir)` — проверить, что конфигурация читается.
-3. `Files.move(temp, target, ATOMIC_MOVE, REPLACE_EXISTING)`; при отсутствии атомарного
-   перемещения — `REPLACE_EXISTING` с предварительным backup.
-4. Backup — `target/config-backup-<timestamp>/objects.yaml` (внутри проекта).
-5. Ошибка на любом шаге → исходный файл не изменён, исключение с путём/причиной.
+1. **Staging.** Создать `target/object-staging-<uuid>/` (внутри проекта) и скопировать туда
+   `classes.yaml`, `users.yaml`, `process.yaml` из `configDir`; записать туда **все** объекты
+   (не только изменённые) в `objects.yaml`.
+2. **Проверка.** `ConfigurationLoader.load(stagingDir)` — загрузчик требует все 4 файла,
+   поэтому одного `objects.yaml` недостаточно. Ошибка → исходные файлы не тронуты.
+3. **Backup.** Скопировать текущий `objects.yaml` в
+   `target/config-backup-<timestamp>/objects.yaml` (timestamp из инъецируемого `Clock`).
+4. **Замена.** `Files.move(staging/objects.yaml, configDir/objects.yaml, ATOMIC_MOVE, REPLACE_EXISTING)`;
+   при отсутствии атомарного перемещения — `REPLACE_EXISTING` после backup.
+5. **Ошибка на любом шаге** → исходный `objects.yaml` не изменён, исключение с путём/причиной.
+6. **Path traversal.** `configDir` и `projectRoot` нормализуются; `configDir` обязан быть
+   внутри `projectRoot` (после `toAbsolutePath().normalize()`), иначе `ObjectValidationException`.
+   Символические ссылки, выводящие за корень, отклоняются.
 
-Формат — тот же, что у `ConfigurationWriter` (см. §15.3): строки `"yes"/"no"` в кавычках,
-`null` — `null`, числа без потери точности.
+Формат — тот же, что у `DraftYamlWriter` (см. §15.2): строки `"yes"/"no"` в кавычках,
+`null` — `null`, числа без потери точности. Для общих правил используется
+`ru.etu.mopis.config.YamlScalars` (см. §11.7 п. 4).
+
+> **Семантика.** Persistence пишет **действующие** значения: пропущенный `default` становится
+> явным, пропущенное поле без `default` — `null`. Для runtime это эквивалентно; комментарии
+> и порядок несемантических ключей исходного файла не сохраняются (принятое ограничение).
+> Редакторский round-trip (§15.5) сохраняет черновик точнее, чем persistence.
 
 ### 13.4. Связь с UI
 
-- `ObjectTableModel` — снимок `repository.all()` + состояние из `ProcessEngine.stateOf`.
-- `ObjectPresenter` вызывает `ObjectService`, затем обновляет модель и уведомляет слушателей.
+- `ObjectTableModel` — снимок `repository.all()` + состояние из `ProcessEngine.stateOf` и
+  число доступных действий из `ProcessEngine.previewActions` для текущего пользователя
+  (0, если процесса/сессии нет).
+- `ObjectPresenter` вызывает `ObjectService`, затем обновляет модель и уведомляет слушателей;
+  он не вызывает `ProcessEngine.start/act` и не мутирует репозиторий напрямую.
 - `ObjectEditorPresenter` строит поля по `ClassRegistry.params(classId)`; origin параметра:
   `own` (объявлен в классе), `inherited` (в родителе), `overridden` (own + есть у родителя).
-- После сохранения объект сразу доступен для запуска процесса.
+- После сохранения объект сразу доступен для запуска процесса; список объектов и карточка
+  обновляются без перезагрузки конфигурации.
+- Сохранение `objects.yaml` выполняется по снимку, взятому на EDT; запись/валидация — в
+  `SwingWorker`, результат публикуется на EDT.
 
 ### 13.5. Тесты
 
 `ObjectRepositoryMutationTest`, `ObjectServiceTest`, `ObjectServiceRunningProcessTest`,
-`ObjectPersistenceTest`, `ObjectStoreListenerTest`, `ObjectPresenterTest`,
-`ObjectEditorPresenterTest`. Подробно — `docs/testing.md` §3.3.
+`ObjectServiceListenerTest`, `ObjectPersistenceTest`, `ObjectServiceProcessTest` (влияние update
+на предикаты), `ObjectPresenterTest`, `ObjectEditorPresenterTest`. Подробно — `docs/testing.md` §3.3.
 
 ---
 
@@ -1642,30 +1901,47 @@ UI должен показать доступные действия, причи
 public record ActionPreview(
         String actionId,
         String title,
-        boolean known,
+        boolean known,              // в списке preview всегда true; поле оставлено для UI-таблицы
         boolean roleAllowed,
         boolean conditionMatched,
         boolean ambiguous,
-        String targetStateId,
-        String reason) {
+        String targetStateId,       // null, если перехода нет или он неоднозначен
+        String reason) {            // null только при executable() == true
     public boolean executable();
 }
 
+public record StartAvailability(boolean allowed, String reason) {
+    public static StartAvailability allowed();
+    public static StartAvailability denied(String reason);
+}
+
 public List<ActionPreview> previewActions(User user, String objectId);
+public StartAvailability previewStart(User user, String objectId);
 ```
 
 `ProcessEngine.previewActions`:
 
-1. Если процесса нет → пустой список (запуск — отдельная операция).
-2. Если состояние final → пустой список.
-3. Для каждого действия, у которого есть переходы из текущего состояния:
-   - роль по `State.roles`;
+1. Если процесса нет или состояние `final` → пустой список (запуск — отдельная операция).
+2. Для каждого действия, у которого есть переходы из текущего состояния (действия без
+   переходов в таблицу не попадают):
+   - сначала роль по `State.roles`; если роль не разрешена — `roleAllowed=false`,
+     `conditionMatched=false`, причина «требуется роль …», условия **не вычисляются**
+     (как в `act`, который останавливается на роли);
    - кандидаты `transitionsFrom(state, action)`;
    - вычислить условия (те же `Transition.isApplicable`);
    - 0 совпадений → `conditionMatched=false`, причина «условие не выполнено»;
    - >1 → `ambiguous=true`, причина «неоднозначный переход»;
-   - 1 → `targetStateId`, `executable=true`.
+   - 1 → `targetStateId`, `executable=true`, `reason=null`.
+3. `known=true` для всех элементов; действия, отсутствующие в шаблоне, не выводятся.
 4. Не менять `ProcessInstance`, не писать в журнал, не бросать исключения на ожидаемых отказах.
+
+`ProcessEngine.previewStart` повторяет проверки `start` в том же порядке (пользователь →
+объект → точный шаблон → `create_roles` → процесс не запущен) и возвращает причину; `start`
+остаётся единственным местом создания экземпляра.
+
+**Приоритет причины** (обязателен для UI и для `ActionPreviewMatchesActTest`):
+`роль` → `нет перехода` → `условие` → `неоднозначность`. Причина `null` только у `executable`.
+Порядок совпадает с `ProcessEngine.act` §5.4.
 
 ### 14.3. Совпадение с `act`
 
@@ -1673,18 +1949,25 @@ public List<ActionPreview> previewActions(User user, String objectId);
 - `ActionPreview.executable()` должен быть `true` тогда и только тогда, когда
   `act` с теми же аргументами не бросит `CommandException` (при неизменном состоянии).
 - Тест `ActionPreviewMatchesActTest` перебирает состояния/действия/пользователей и сравнивает.
+  Для каждого действия используется **свежий** экземпляр движка/конфигурации (или откат
+  состояния), иначе предыдущий `act` изменит состояние и сравнение станет ложным.
+- `previewStart` проверяется отдельно `StartAvailabilityTest`: успех, нет шаблона, нет роли,
+  повторный запуск, неизвестный объект; `start` не вызывается.
 
 ### 14.4. UI
 
-- `ActionTableModel` показывает все действия текущего состояния; `allowed` = `executable`.
-- Причина: роль / условие / неоднозначность / нет перехода.
-- Кнопка «Выполнить» disabled для `allowed=false`.
-- После `act` — пересчёт preview.
+- `ActionTableModel` показывает все действия, у которых есть переходы из текущего состояния;
+  `allowed` = `executable`.
+- Причина: роль / условие / неоднозначность / нет перехода (приоритет §14.2).
+- Кнопка «Выполнить» disabled для `allowed=false`; кнопка «Запустить процесс» использует
+  `StartAvailability` и показывает его причину.
+- После `act` — пересчёт preview; после неудачного `act` — причина из `CommandResult`, но
+  состояние и preview не меняются.
 
 ### 14.5. Тесты
 
-`ActionPreviewTest`, `ActionPreviewMatchesActTest`, `ActionTableModelTest`,
-`ProcessPresenterTest`.
+`ActionPreviewTest`, `ActionPreviewMatchesActTest`, `StartAvailabilityTest`,
+`ActionTableModelTest`, `ProcessPresenterTest`.
 
 ---
 
@@ -1696,41 +1979,65 @@ public List<ActionPreview> previewActions(User user, String objectId);
 
 ```text
 ConfigurationDraft
-├── List<ClassDraft>       (id, title, parentId, List<ParamDraft>)
-├── List<ObjectDraft>      (id, classId, Map<String,Object> values)
-├── List<RoleDraft>        (id, title)
-├── List<UserDraft>        (id, name, Set<String> roles, PasswordHash passwordHash)
-└── ProcessDraft           (id, title, classId, createRoles,
-                            List<ActionDraft>, List<PredicateDraft>,
-                            List<StateDraft>, List<TransitionDraft>)
+├── List<ClassDraft>       (id, title, parentId, List<ParamDraft>, extra)
+├── List<ObjectDraft>      (id, classId, Map<String,Object> values, extra)
+├── List<RoleDraft>        (id, title, extra)
+├── List<UserDraft>        (id, name, Set<String> roles, PasswordHash passwordHash, extra)
+├── ProcessDraft           (id, title, classId, createRoles,
+│                           List<ActionDraft>, List<PredicateDraft>,
+│                           List<StateDraft>, List<TransitionDraft>, extra)
+└── Map<String,Object> extra   // неизвестные ключи корня
 ```
 
 - `ParamDraft`: `id`, `title`, `type`, `min`, `max`, `default`, `hasDefault`, `extra`.
 - `PredicateDraft`: `id`, `parameter` или `classId`, `operator`, `value`, `extra`.
 - `TransitionDraft`: `from`, `action`, `to`, `List<List<PredicateRef>> condition`,
   где `PredicateRef` = `id` + `negated`.
-- `extra` — неизвестные YAML-поля; writer сохраняет их, validator предупреждает.
+- `extra` — неизвестные YAML-поля **каждого** узла; writer сохраняет их после известных полей,
+  validator выдаёт предупреждение. Это единственный способ не потерять данные без ошибки.
+- `UserDraft.passwordHash` — только PHC-хеш; открытый пароль в черновике не хранится.
+  `null` означает «пароль не задан»; writer тогда не пишет `password_hash`.
 - Порядок списков сохраняется (YAML-порядок = порядок UI).
+- Dirty-state хранится в `ConfigEditorController` (или в `ConfigurationDraft` флагом
+  `dirty`/`markClean`), а не в Swing-компонентах.
 
 ### 15.2. Чтение и запись
 
 | Класс | Ответственность |
 |---|---|
-| `DraftYamlReader` | 4 YAML → `ConfigurationDraft`; понятные ошибки с путём |
+| `DraftYamlReader` | 4 YAML → `ConfigurationDraft`; понятные ошибки с путём; `default: null` отличается от отсутствия |
 | `DraftYamlWriter` | `ConfigurationDraft` → 4 YAML; стабильный порядок, кавычки |
-| `YamlScalars` | сериализация скаляров: строки, числа, `null`, YAML-1.1-опасные значения |
+| `config.YamlScalars` | общая сериализация скаляров: строки, числа, `null`, YAML-1.1-опасные значения |
 | `DraftValidator` | структурная и семантическая проверка |
 | `ConfigurationDraftService` | load/save/validate, temp-dir, atomic move, backup |
 
+Файлы и ключи (жёстко зафиксировано):
+
+| Файл | Верхний уровень |
+|---|---|
+| `classes.yaml` | `classes` |
+| `objects.yaml` | `objects` |
+| `users.yaml` | `roles`, `users` |
+| `process.yaml` | `process`, `title`, `class`, `create_roles`, `actions`, `predicates`, `states`, `transitions` |
+
+`demo.yaml` редактор **не** читает и не пишет; он остаётся ручным/генерируемым отдельно.
+
 `DraftYamlWriter` обязан:
 
-- писать `classes`, `objects`, `roles`, `users`, `process`, `actions`, `predicates`,
-  `states`, `transitions` в том же порядке;
+- писать ключи в порядке, указанном выше, и сохранять порядок элементов списков;
 - цитировать строки `yes`, `no`, `on`, `off`, `true`, `false`, `null`, числа-строки,
-  пустые строки, строки с ведущими/хвостовыми пробелами;
-- писать `default: null` только если `hasDefault=false`? Нет: `default` отсутствует,
-  если `hasDefault=false`; `default: null` — явный `null` (не подставляется);
-- не использовать якоря/алиасы и многострочные блоки без необходимости.
+  пустые строки, строки с ведущими/хвостовыми пробелами, а также значения с `:`, `#`,
+  `-`, `?`, `{`, `}`, `[`, `]`, `,`, `&`, `*`, `!`, `|`, `>`, `'`, `"`, `%`, `@`, `` ` ``;
+  остальные строки пишутся открыто — реализация `config.YamlScalars.quoteIfNeeded`
+  (`quote` принудительно используется для `password_hash` и ключей);
+- всегда цитировать `password_hash` и любые значения, похожие на PHC/Base64;
+- **не писать** `default`, если `hasDefault=false`; `default: null` писать только при
+  явном `hasDefault=true` с `null` (такой default не подставляется, но и не теряется);
+- писать `password_hash` только если `PasswordHash != null`;
+- писать неизвестные поля (`extra`) после известных, сохраняя скалярные типы;
+- не использовать якоря/алиасы и многострочные блоки без необходимости;
+- после записи проходить self-check: `DraftYamlReader` читает результат и сравнивает
+  скаляры; расхождение — ошибка сохранения (защита от `yes/no`).
 
 ### 15.3. Валидация
 
@@ -1743,9 +2050,15 @@ ConfigurationDraft
 | `min <= max`, числовые границы только у чисел | ошибка |
 | `default` приводится к типу | ошибка |
 | `class` объекта существует | ошибка |
-| `create_roles`, `states[].roles` существуют и непусты | ошибка |
+| `objects[].values` содержит только действующие параметры класса; значения приводятся к типу | ошибка |
+| `users[].roles` непуст и существует | ошибка |
+| `password_hash` (если задан) соответствует PHC и проходит `PasswordHash.parse` | ошибка |
+| новый пароль (до хеширования) — не короче 8 символов | ошибка |
+| `create_roles` существует и непуст | ошибка |
+| `states[].roles` существует; для **неконечных** состояний непуст, для `final` может быть пустым | ошибка |
 | ровно одно `initial: true` | ошибка |
 | не более одного шаблона на класс (в этой итерации — один `process.yaml`) | ошибка |
+| `process.class` существует; `process.id`/`title` непусты | ошибка |
 | `from/to` существуют, `action` существует | ошибка |
 | предикат: ровно одно из `parameter`/`class_id` | ошибка |
 | `class_id` существует | ошибка |
@@ -1753,6 +2066,9 @@ ConfigurationDraft
 | `aggregate` или путь с точкой | ошибка |
 | оператор из §5.2; `value` есть для бинарных | ошибка |
 | ссылки ДНФ существуют; `not` только перед id | ошибка |
+| `Boolean` в строковом поле/значении (YAML 1.1 `yes/no/on/off` без кавычек) | ошибка с подсказкой «заключите в кавычки» |
+| пустые `id`/`title`, недопустимые символы id (`[A-Za-z0-9._-]{1,64}`) | ошибка |
+| дубликаты id действий/предикатов/состояний; полностью совпадающие переходы `from/action/to` | ошибка |
 | недостижимые состояния | предупреждение |
 | потенциально пересекающиеся условия | предупреждение |
 | значения объектов вне `min/max` | предупреждение |
@@ -1768,22 +2084,33 @@ DraftValidator.validate(draft)
    ├── errors → показать, не писать
    └── ok
         ↓
-DraftYamlWriter.write(draft, tempDir)
+DraftYamlWriter.write(draft, stagingDir)      // target/config-staging-<uuid>/
         ↓
-ConfigurationLoader.load(tempDir)     ← финальная проверка
+ConfigurationLoader.load(stagingDir)          // финальная проверка (4 файла)
    ├── ошибка → показать, старые файлы не тронуты
    └── ok
         ↓
-backup(targetDir) → atomic move 4 файлов
+backup(targetDir) → target/config-backup-<timestamp>/   // 4 файла
+        ↓
+for each file: Files.move(staging/file, target/file, ATOMIC_MOVE, REPLACE_EXISTING)
+   ├── ошибка → восстановить все 4 файла из backup, сообщить
+   └── ok
         ↓
 draft.markClean()
 ```
 
-- Временный каталог — внутри `target/` или `@TempDir` (тесты).
-- Backup — `target/config-backup-<timestamp>/`.
-- Частичная запись запрещена: либо все 4 файла, либо ни одного.
+- Временный каталог — внутри `target/` или `@TempDir` (тесты); он должен быть на той же
+  файловой системе, что и целевой каталог, иначе `ATOMIC_MOVE` не сработает.
+- Backup — `target/config-backup-<timestamp>/` с копией всех 4 файлов; timestamp из
+  инъецируемого `Clock`.
+- Частичная запись запрещена: при ошибке на любом шаге выполняется rollback из backup;
+  если backup не удалось создать — сохранение не начинается.
+- `ATOMIC_MOVE` может быть не поддержан; тогда используется `REPLACE_EXISTING` после backup
+  с тем же rollback. Ошибка не оставляет «смесь» старых и новых файлов.
+- `targetDir` нормализуется и обязан находиться внутри `projectRoot`; `..` и абсолютные пути
+  вне корня отклоняются (`DraftValidationException`/`ConfigurationException`).
 - После сохранения редактор может предложить «Открыть в основной программе» (опционально;
-  не требуется для приёмки).
+  не требуется для приёмки). Прямой импорт `configeditor` в `ui` запрещён.
 
 ### 15.5. Round-trip-инвариант
 
@@ -1799,12 +2126,15 @@ runtime2 = ConfigurationLoader.load(dir2)
 `runtime` и `runtime2` семантически эквивалентны:
 
 - те же классы, действующие параметры (включая override), типы, `min/max/default`;
-- те же объекты и значения (включая `null`);
-- те же роли/пользователи (пароли сравниваются по `verify`, не по строке);
+- те же объекты и значения (включая `null` и различие «поле пропущено» / `default: null`);
+- те же роли/пользователи (пароли сравниваются по `verify`, не по строке; `password_hash`
+  сохраняется или генерируется только при явном новом пароле);
 - тот же шаблон: состояния, действия, предикаты, переходы, ДНФ;
-- журнал не участвует.
+- те же неизвестные поля (`extra`) на всех узлах;
+- `demo.yaml` не участвует и не изменяется.
 
-Обязательный тест `DraftRoundTripTest` на `config/` и на синтетических черновиках.
+Обязательный тест `DraftRoundTripTest` на `config/` и на синтетических черновиках; отдельные
+векторы — `ExtraFieldsRoundTripTest`, `YamlBooleanValidationTest`, `DefaultNullRoundTripTest`.
 
 ### 15.6. UI редактора
 
@@ -1813,17 +2143,57 @@ runtime2 = ConfigurationLoader.load(dir2)
 - вкладки «Классы», «Объекты», «Пользователи», «Процесс»;
 - панель проверки с переходом к полю;
 - dirty-state и подтверждение закрытия;
-- пароль задаётся отдельно, хеш не отображается;
+- пароль задаётся отдельно, хешируется **при вводе** (в фоне), хеш не отображается;
 - удаление используемой роли/класса/предиката блокируется с показом ссылок;
-- все изменения — в черновике; runtime-модель не мутируется.
+- все изменения — в черновике; runtime-модель не мутируется;
+- неизвестные поля сохраняются в `extra` и показываются предупреждением;
+- значения, которые YAML прочитал как `Boolean` в строковом поле, подсвечиваются ошибкой
+  «заключите в кавычки».
 
 ### 15.7. Тесты
 
 `DraftModelTest`, `DraftYamlReaderTest`, `YamlScalarsTest`, `DraftYamlWriterTest`,
-`DraftRoundTripTest`, `DraftValidatorTest`, `AtomicSaveTest`, `ClassEditorPresenterTest`,
-`ObjectEditorPresenterTest`, `UserEditorPresenterTest`, `ProcessEditorPresenterTest`,
-`TransitionDnfEditorTest`, `ConfigEditorControllerTest`, `ConfigEditorToAppTest`.
-Подробно — `docs/testing.md` §3.6.
+`DraftRoundTripTest`, `DraftValidatorTest`, `AtomicSaveTest`, `SaveRollbackTest`,
+`ExtraFieldsRoundTripTest`, `YamlBooleanValidationTest`, `DefaultNullRoundTripTest`,
+`ClassEditorPresenterTest`, `ObjectEditorPresenterTest`, `UserEditorPresenterTest`,
+`ProcessEditorPresenterTest`, `TransitionDnfEditorTest`, `ConfigEditorControllerTest`,
+`ConfigEditorToAppTest`. Подробно — `docs/testing.md` §3.6.
+
+### 15.8. Фактическая структура реализации (этап 3)
+
+```text
+ru.etu.mopis.configeditor
+├── ConfigEditorLauncher / ConfigEditorFrame / ConfigEditorController
+├── ConfigurationDraftService          // load/validate/save: staging → loader → backup → atomic move
+├── draft/                             // ConfigurationDraft, ClassDraft, ParamDraft, ObjectDraft,
+│                                      // RoleDraft, UserDraft, ProcessDraft, ActionDraft,
+│                                      // PredicateDraft, StateDraft, TransitionDraft,
+│                                      // PredicateRef, DraftGraph (наследование и происхождение)
+├── yaml/                              // DraftYamlReader, DraftYamlWriter, DraftNodes, DraftYamlException
+├── validate/                          // DraftValidator, ValidationIssue, ValidationTableModel
+├── classes/                           // ClassEditorPresenter, ClassEditorPanel, ParamEditorDialog
+├── objects/                           // ObjectEditorPresenter, ObjectEditorPanel
+├── users/                             // UserEditorPresenter, UserEditorPanel
+├── process/                           // ProcessEditorPresenter, ProcessEditorPanel,
+│                                      // TransitionDnfEditorPresenter, PredicateDialog,
+│                                      // TransitionDialog, TransitionDnfDialog
+└── common/                            // ConfigEditorDialogService, SwingConfigEditorDialogService,
+                                       // StringTableModel
+```
+
+Решения реализации, дополняющие §15:
+
+1. Числовые поля параметра (`min`, `max`) в черновике хранятся **текстом**: незавершённый
+   ввод не теряется, ошибка «не число» сообщается с путём до поля. `default` хранится как
+   значение исходного типа (включая явный `null`).
+2. `DraftGraph` учитывает наследование без исключений на незавершённой конфигурации:
+   циклы обрываются, происхождение параметра — `OWN / INHERITED / OVERRIDDEN`.
+3. `DraftYamlReader` использует строгую проверку дубликатов ключей и точные `BigDecimal`
+   для чисел с плавающей точкой, поэтому `1.50` не превращается в `1.5`.
+4. `password_hash` пишется только при заданном `PasswordHash` и всегда в кавычках; открытый
+   пароль не попадает ни в черновик, ни в файл, ни в сообщения.
+5. Редактор не импортируется из `ui` и не импортирует `ui`; интеграция — только через
+   `ConfigurationLoader` и общие `config/type`-классы.
 
 ---
 
@@ -1855,10 +2225,15 @@ classDiagram
     }
     class AppContext {
         +ApplicationModel model
+        +Path configDir
+        +Path projectRoot
         +ProcessService service
         +SessionService sessions
         +ObjectService objects
         +AuthorizationService authz
+        +TeeAuditLog audit
+        +Clock clock
+        +close()
     }
     MainFrame ..|> MainView
     MainPresenter --> MainView
@@ -1870,6 +2245,9 @@ classDiagram
 - Диалоги/файловые операции инжектируются как интерфейсы (`ConfirmDialog`, `FileChooser`,
   `ConfigLoaderPort`), чтобы тесты были headless.
 - Модели таблиц (`AbstractTableModel`) могут быть в `ui.*` и тестироваться без дисплея.
+- `AppContext` создаётся один раз при старте, владеет `TeeAuditLog`/`JsonLinesLog` и реализует
+  `AutoCloseable`; `Launcher`/`MainFrame` закрывают его в `finally`/`WindowListener`.
+  Time/backup-имена берутся из инъецируемого `Clock`.
 
 ### 16.2. Основное приложение
 
@@ -1879,11 +2257,11 @@ classDiagram
 |---|---|---|
 | Login | `LoginPresenter` | `Authenticator`, `SessionService` |
 | MainFrame | `MainPresenter` | `AppContext`, `SessionService` |
-| Objects | `ObjectPresenter` | `ObjectService`, `ProcessEngine` (чтение) |
+| Objects | `ObjectPresenter` | `ObjectService`, `ProcessEngine` (чтение), `previewActions` |
 | Object editor | `ObjectEditorPresenter` | `ObjectService`, `ClassRegistry` |
-| Process | `ProcessPresenter` | `ProcessService`, `ProcessEngine.previewActions` |
-| Audit | `AuditPresenter` | `MemoryLog`/`TeeAuditLog`, `AuditRow` |
-| Graph | `StateGraphModel` | `StateMachine` |
+| Process | `ProcessPresenter` | `ProcessService`, `ProcessEngine.previewActions/previewStart` |
+| Audit | `AuditPresenter` | `MemoryLog`/`TeeAuditLog`, `ui.audit.AuditRow` |
+| Graph | `StateGraphModel` | `StateMachine`, `ConditionFormatter` |
 
 ### 16.3. Редактор
 
@@ -1903,13 +2281,15 @@ classDiagram
 - Busy-state: кнопки disabled, прогресс/статус, отмена где возможно.
 - Команды движка — синхронно на EDT (in-memory); если аудит станет блокирующим —
   вынести в фон и синхронизировать `ProcessService`.
+- Сохранение объектов/конфигурации: снимок модели берётся на EDT, запись/валидация — в фоне;
+  повторное применение фонового результата не должно перетирать более новые правки (dirty-check).
 - Запрещены `Thread.sleep` на EDT, `System.exit` из панелей, «пустые» `catch`.
 
 ### 16.5. Ошибки
 
 | Тип | UI |
 |---|---|
-| `ConfigurationException` | диалог: файл, поле, сообщение; кнопка «Открыть редактор» |
+| `ConfigurationException` | диалог: файл, поле, сообщение; путь к каталогу и подсказка «Откройте редактор конфигурации» (без прямого запуска — слои не пересекаются) |
 | `RejectedException` (ожидаемый отказ) | жёлтый баннер/статус, без модала |
 | `AmbiguousTransitionException` | красный баннер/диалог, `result=error` |
 | `IOException` | диалог с путём и причиной; данные в памяти не теряются |
@@ -1928,10 +2308,13 @@ classDiagram
 - `AppContext` — композиция сервисов, создаётся один раз при старте.
 - `MainPresenter` хранит выбранный объект, текущую вкладку, фильтр; не хранит состояние процесса.
 - После каждой команды: `refresh()` → объекты, процесс, журнал, граф, статус.
-- Смена пользователя: `logout()` → login → новый `MainFrame` (или переиспользование с
-  очисткой); процессы в памяти сохраняются.
-- Закрытие: остановить фоновые задачи, закрыть `JsonLinesLog`, подтвердить несохранённое
-  (редактор).
+- Смена пользователя: `logout()` → login → переиспользование `MainFrame` с очисткой
+  выбора/фильтров; процессы в памяти сохраняются.
+- «Открыть конфигурацию»: новый `ConfigurationLoader.load` → новый `AppContext` и `MainFrame`;
+  если есть запущенные процессы, пользователь подтверждает их потерю. Старый `AppContext`
+  закрывается (`close()`), новый журнал открывается в новом файле.
+- Закрытие: остановить фоновые задачи, закрыть `TeeAuditLog`/`JsonLinesLog`, подтвердить
+  несохранённое (редактор). `System.exit` из панелей запрещён.
 
 ### 16.8. Внешний вид
 
@@ -1964,20 +2347,20 @@ classDiagram
 
 ### 17.3. Обязательные тесты
 
-См. `docs/testing.md` §3: T1–T10 (база), A1–A6 (auth), O1–O6 (объекты), P1–P5 (preview/журнал),
-U1–U11 (UI), E1–E13 (редактор), плюс security и round-trip.
+См. `docs/testing.md` §3: T1–T10 (база), A1–A7 (auth), O1–O7 (объекты),
+P1–P7 (preview/журнал), U1–U13 (UI), E1–E16 (редактор), плюс security и round-trip.
 
 ### 17.4. Этапы и гейты
 
-| Этап | Содержание | Гейт |
-|---|---|---|
-| 0 | архитектура, ui-spec, план, тестовая матрица | документы согласованы |
-| 1 | auth, session, object service, preview, tee-log | compile + unit-тесты |
-| 2 | основное Swing-приложение | smoke + presenter-тесты + ручной сценарий |
-| 3 | редактор конфигурации | round-trip + загрузка основной программой |
-| 4 | полное тестирование | `mvn test`, покрытие, матрица |
-| 5 | отладка | целевой и полный `mvn test` |
-| 6 | отчёт/защита | демо по чек-листу |
+| Этап | Содержание | Гейт | Статус на 2026-12-02 |
+|---|---|---|---|
+| 0 | архитектура, ui-spec, план, тестовая матрица | документы согласованы | **принят**, ревизия 0 |
+| 1 | auth, session, object service, preview, tee-log | compile + unit-тесты | **принят** |
+| 2 | основное Swing-приложение | smoke + presenter-тесты + ручной сценарий | **принят** |
+| 3 | редактор конфигурации | round-trip + загрузка основной программой | **реализован**, ждёт приёмки tester-qa |
+| 4 | полное тестирование | `mvn test`, покрытие, матрица | не начат |
+| 5 | отладка | целевой и полный `mvn test` | не начат |
+| 6 | отчёт/защита | демо по чек-листу | не начат |
 
 Детали — `docs/development-plan.md`.
 
@@ -1986,13 +2369,17 @@ U1–U11 (UI), E1–E13 (редактор), плюс security и round-trip.
 | Риск | Решение |
 |---|---|
 | Swing-тесты требуют дисплея | логика в presenters; headless; smoke под `Assumptions` |
-| YAML round-trip ломает `"yes"/"no"` | `YamlScalars` + `DraftRoundTripTest` |
-| Preview расходится с `act` | общий код кандидатов/условий + `ActionPreviewMatchesActTest` |
-| Пароли утекают | PHC-хеш, constant-time, запрет полей, `SecretLeakTest` |
-| Частичная запись конфигурации | temp-dir + atomic move + backup |
-| Долгая валидация | `SwingWorker`, busy-state |
+| YAML round-trip ломает `"yes"/"no"` | `YamlScalars` + self-check + `DraftRoundTripTest`/`YamlBooleanValidationTest` |
+| Preview расходится с `act` | общий код кандидатов/условий; `AuthorizationService` только делегирует; `ActionPreviewMatchesActTest` |
+| Пароли утекают | PHC-хеш, constant-time, хеш при вводе, запрет полей, `SecretLeakTest` |
+| Частичная запись конфигурации | staging + backup + rollback; `AtomicSaveTest`/`SaveRollbackTest` |
+| `ObjectPersistence` не проходит загрузчик | staging копирует остальные 3 файла; `ObjectPersistenceTest` |
+| Мутация репозитория «мимо» движка | мутируется тот же экземпляр; `ObjectRepositoryMutationTest` |
+| Долгая валидация | `SwingWorker`, busy-state, снимок на EDT |
 | Новые зависимости | запрет без согласования; JaCoCo — отдельная заявка |
-| Потеря неизвестных полей | `extra` + предупреждение |
+| Потеря неизвестных полей | `extra` на всех узлах + предупреждение + `ExtraFieldsRoundTripTest` |
+| Этап 2 без пароля (редактор позже) | `PasswordHashCli` в этапе 1 или тестовая фикстура; ручной демо-шаг §8 |
+| Перезагрузка конфигурации ломает процессы | новый `AppContext` с подтверждением потери запущенных процессов |
 
 ### 17.6. Трассировка новых требований
 
@@ -2000,24 +2387,39 @@ U1–U11 (UI), E1–E13 (редактор), плюс security и round-trip.
 |---|---|
 | R1 Swing UI | §11, §16; `ui.*` |
 | R2 объекты | §13; `service.ObjectService`, `ui.objects.*` |
-| R2 процессы | §14, §16; `ProcessService`, `ProcessEngine.previewActions`, `ui.process.*` |
+| R2 процессы | §14, §16; `ProcessService`, `ProcessEngine.previewActions/previewStart`, `ui.process.*` |
 | R2 авторизация | §12; `auth.*`, `ui.login.*` |
-| R3 редактор | §15; `configeditor.*` |
+| R3 редактор | §15; `configeditor.*`, `config.YamlScalars` |
 | R4 тесты | §17; `docs/testing.md` |
 | Журнал/неизменность | §3.5, §5.5, §14; `TeeAuditLog`, тесты |
 | Базовая часть 3-1-1 | §1–§10 без изменений |
 
 ### 17.7. Открытые решения (фиксируются до этапа 1)
 
+Решения ниже закрыты ревизией 0; новые вопросы, возникающие по ходу, фиксируются здесь же.
+
 1. **Парольная политика:** минимальная длина 8; без блокировки по словарю (учебный проект).
+   Проверка — до хеширования в редакторе; `PasswordHasher` политику не навязывает.
 2. **Смена пользователя:** процессы в памяти сохраняются; новый пользователь видит те же объекты,
-   но его действия ограничены ролями.
+   но его действия ограничены ролями; `MainFrame` переиспользуется.
 3. **Удаление объекта с процессом:** запрещено; отмена процесса не реализуется.
 4. **Сохранение конфигурации:** только 4 обязательных файла; `demo.yaml` редактируется вручную
    или генерируется отдельно (вне приёмки).
 5. **JaCoCo:** подключается только с разрешения пользователя; до этого — матрица покрытия.
-6. **Неизвестные YAML-поля:** сохраняются в `extra` с предупреждением; ошибка только при
-   конфликте схемы.
+6. **Неизвестные YAML-поля:** сохраняются в `extra` на всех узлах с предупреждением; ошибка
+   только при конфликте схемы.
 7. **Один шаблон процесса:** `process.yaml` содержит один шаблон; редактор не создаёт несколько.
-8. **Пароли в начальной конфигурации:** `config/users.yaml` может не содержать хешей; для
-   демонстрации GUI пароли задаются через редактор или отдельный seed-скрипт (вне Java-кода).
+8. **Пароли в начальной конфигурации:** `config/users.yaml` не содержит хешей; для GUI
+   используется `PasswordHashCli` (этап 1) или редактор (этап 3); открытый пароль в репозиторий
+   не коммитится.
+9. **Список пользователей в login виден** (не секрет); ошибка входа общая, verify constant-time
+   с фиктивным хешем для неизвестного id.
+10. **Предпросмотр один:** `ProcessEngine.previewActions/previewStart`; `AuthorizationService`
+    только делегирует.
+11. **`AuditRow` — в `ui.audit`;** `TeeAuditLog` — в `audit`; время в журнале только UI.
+12. **Перезагрузка конфигурации** создаёт новый `AppContext`; запущенные процессы теряются
+    с подтверждением.
+13. **Прямой запуск редактора из основного приложения не делается** (слои).
+14. **`YamlScalars` — в `config`**, общий для persistence и редактора.
+15. **`ObjectPersistence` staging** копирует остальные 3 файла; иначе загрузчик не проверит
+    результат.

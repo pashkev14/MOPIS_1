@@ -17,6 +17,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 
+import ru.etu.mopis.auth.AuthException;
+import ru.etu.mopis.auth.PasswordHash;
 import ru.etu.mopis.error.ConfigurationException;
 import ru.etu.mopis.expr.ClassPredicate;
 import ru.etu.mopis.expr.Expression;
@@ -161,12 +163,37 @@ public final class ConfigurationLoader {
                 }
                 userRoles.add(roleId);
             }
-            User user = new User(id, name, userRoles);
+            PasswordHash passwordHash = parsePasswordHash(node, id);
+            User user = new User(id, name, userRoles, passwordHash);
             if (users.putIfAbsent(id, user) != null) {
                 throw new ConfigurationException("дублирующийся пользователь: " + id);
             }
         }
         return new UserDirectory(roles, users);
+    }
+
+    /**
+     * Необязательное поле {@code password_hash}: отсутствие допустимо, неверный формат —
+     * fail-fast с id пользователя. Сама строка хеша в сообщение не попадает.
+     */
+    private static PasswordHash parsePasswordHash(JsonNode node, String userId) {
+        JsonNode value = node.get("password_hash");
+        if (value == null || value.isNull()) {
+            return null;
+        }
+        if (!value.isTextual()) {
+            throw new ConfigurationException("у пользователя '" + userId + "' password_hash должен быть строкой");
+        }
+        String phc = value.asText();
+        if (phc.isBlank()) {
+            throw new ConfigurationException("у пользователя '" + userId + "' password_hash не может быть пустым");
+        }
+        try {
+            return PasswordHash.parse(phc);
+        } catch (AuthException e) {
+            throw new ConfigurationException("у пользователя '" + userId
+                    + "' неверный password_hash: " + e.getMessage(), e);
+        }
     }
 
     // ------------------------------------------------------------------ objects

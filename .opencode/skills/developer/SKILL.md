@@ -46,8 +46,8 @@ description: Реализует сервисы авторизации и объ�
 |---|---|
 | `ObjectService` | `create/update/delete/duplicate/all`; нормализация значений; уникальный id; лишние ключи → ошибка; `default` только для пропущенных; явный `null` сохраняется |
 | `ObjectValidationException` | путь/поле/сообщение |
-| `ObjectPersistence` | атомарная запись `objects.yaml`, backup, проверка `ConfigurationLoader` |
-| `ObjectStore`/listener | уведомления UI; без Swing |
+| `ObjectPersistence` | staging-каталог с копиями 4 YAML, backup, проверка `ConfigurationLoader`, атомарная замена + откат |
+| `ObjectChangeListener` | уведомления UI; живёт в `ObjectService`, отдельного `ObjectStore` нет; без Swing |
 
 `ObjectRepository`: аддитивно `add/replace/remove`; `all()` — снимок; движок видит изменения.
 Удаление объекта с запущенным процессом — отказ.

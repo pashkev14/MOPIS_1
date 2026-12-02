@@ -38,26 +38,30 @@ description: Создаёт и запускает JUnit 6 тесты для яд
 `MainRouteTest`, `RoleRejectionTest`, `DnfConditionTest`, `InheritanceAndValuesTest`,
 `AuditLogTest`, `AmbiguousTransitionTest`.
 
-### 3.2. Авторизация (A1–A6)
-`PasswordHasherTest`, `AuthenticatorTest`, `SessionServiceTest`, `AuthorizationServiceTest`,
-`SecretLeakTest`, `UserPasswordConfigTest`.
+### 3.2. Авторизация (A1–A8)
+`PasswordHasherTest`, `PasswordHashTest`, `AuthenticatorTest`, `SessionServiceTest`,
+`AuthorizationServiceTest`, `StartAvailabilityTest`, `SecretLeakTest`, `UserPasswordConfigTest`.
 Проверить: формат PHC, соль/итерации, неверный пароль, нет пользователя, нет хеша,
-constant-time (поведенчески), отсутствие секретов в `toString`/журнале/UI-модели.
+`AuthResult`/`AuthStatus`, фиктивный verify для неизвестного, constant-time (поведенчески),
+отсутствие секретов в `toString`/журнале/UI-модели/черновике.
 
-### 3.3. Объекты (O1–O6)
+### 3.3. Объекты (O1–O7)
 `ObjectServiceTest`, `ObjectRepositoryMutationTest`, `ObjectServiceRunningProcessTest`,
-`ObjectPersistenceTest`, `ObjectStoreListenerTest`, `ObjectServiceProcessTest`.
+`ObjectPersistenceTest`, `ObjectServiceListenerTest`, `ObjectServiceProcessTest`.
 Проверить: типы, `default` vs явный `null`, пустая строка, лишние ключи, дубликаты,
-удаление запущенного, round-trip `objects.yaml`, влияние изменения на предикаты.
+удаление запущенного, staging 4 файлов + round-trip `objects.yaml`, влияние изменения на предикаты.
 
-### 3.4. Предпросмотр и журнал (P1–P5)
-`ActionPreviewTest`, `ActionPreviewMatchesActTest`, `TeeAuditLogTest`, `AuditRowTest`.
-Проверить: отсутствие мутаций, совпадение с `act`, ровно одна запись, порядок, `null`/reason.
+### 3.4. Предпросмотр и журнал (P1–P7)
+`ActionPreviewTest`, `ActionPreviewMatchesActTest`, `StartAvailabilityTest`, `TeeAuditLogTest`,
+`AuditRowTest`.
+Проверить: отсутствие мутаций, совпадение с `act`, ровно одна запись, порядок, `null`/reason,
+`close()`, повторный `start`.
 
-### 3.5. Основное UI (U1–U11)
+### 3.5. Основное UI (U1–U13)
 `LoginPresenterTest`, `MainPresenterTest`, `ObjectTableModelTest`, `ObjectPresenterTest`,
 `ObjectEditorPresenterTest`, `ProcessPresenterTest`, `ActionTableModelTest`,
-`AuditTableModelTest`, `StateGraphModelTest`, `UiFlowTest`.
+`AuditTableModelTest`, `StateGraphModelTest`, `ConditionFormatterTest`, `UiFlowTest`,
+`ConfigReloadTest`, `AppContextCloseTest`.
 Smoke: `MainFrameSmokeTest`, `LoginDialogSmokeTest` — под `Assumptions` при дисплее.
 
 Правила UI-тестов:
@@ -67,9 +71,10 @@ Smoke: `MainFrameSmokeTest`, `LoginDialogSmokeTest` — под `Assumptions` п�
 - никаких реальных файловых диалогов/`JOptionPane`;
 - проверять: успех, отказ по роли, отказ по условию, ошибку, пустое состояние, busy.
 
-### 3.6. Редактор (E1–E13)
-`DraftModelTest`, `DraftYamlReaderTest`, `YamlScalarsTest`, `DraftYamlWriterTest`,
-`DraftRoundTripTest`, `DraftValidatorTest`, `AtomicSaveTest`, `ClassEditorPresenterTest`,
+### 3.6. Редактор (E1–E16)
+`DraftModelTest`, `DraftYamlReaderTest`, `config/YamlScalarsTest`, `DraftYamlWriterTest`,
+`DraftRoundTripTest`, `DraftValidatorTest`, `AtomicSaveTest`, `AtomicSaveRollbackTest`,
+`DraftExtraFieldsTest`, `ConfigEditorModelTest`, `ClassEditorPresenterTest`,
 `ObjectEditorPresenterTest`, `UserEditorPresenterTest`, `ProcessEditorPresenterTest`,
 `TransitionDnfEditorTest`, `ConfigEditorControllerTest`, `ConfigEditorToAppTest`.
 

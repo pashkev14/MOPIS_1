@@ -8,4 +8,11 @@ package ru.etu.mopis.audit;
 public interface AuditLog {
 
     void write(AuditEntry entry);
+
+    /**
+     * Закрытие ресурсов журнала. По умолчанию ничего не делает, чтобы функциональный
+     * интерфейс и {@code lambda}-журналы оставались совместимыми.
+     */
+    default void close() {
+    }
 }
